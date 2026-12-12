@@ -1,0 +1,43 @@
+{
+  "name": "doit-glass",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "doit 待办的桌面端 · Liquid Glass UI + React 19 + Tauri 2",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "build:web": "vite build",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@hugeicons/core-free-icons": "^4.5.0",
+    "@hugeicons/react": "^1.1.11",
+    "@tauri-apps/api": "2.12.4",
+    "@tauri-apps/plugin-dialog": "2.8.4",
+    "@tauri-apps/plugin-fs": "2.7.1",
+    "@tauri-apps/plugin-notification": "2.8.1",
+    "@tauri-apps/plugin-store": "2.5.1",
+    "@tauri-apps/plugin-updater": "2.14.1",
+    "@tauri-apps/plugin-window-state": "2.5.0",
+    "@ui-sdk/core": "0.1.0-beta.13",
+    "@ui-sdk/react": "0.1.0-beta.13",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@tauri-apps/cli": "2.12.4",
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "tailwindcss": "4.3.5",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.0"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  }
+}

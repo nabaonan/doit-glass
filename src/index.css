@@ -1,0 +1,299 @@
+@import 'tailwindcss';
+
+/* Tailwind v4 的 dark 变体走 class 策略，由 settings.applyThemeVars 切换 */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ------------------------------------------------------------------ */
+/* 设计令牌：与手机端 / 桌面端的色板、优先级色一致（四端唯一权威）      */
+/* ------------------------------------------------------------------ */
+@theme {
+  --color-doit-mint: #34c7a8;
+  --color-doit-sky: #5aa9e6;
+  --color-doit-sun: #f2a65a;
+  --color-doit-lav: #a78bfa;
+  --color-doit-teal: #22b8cf;
+  --color-doit-coral: #f08a8a;
+  --color-doit-sprout: #aacb5e;
+  --color-doit-mist: #7c96b0;
+
+  --color-prio-low: #4fbf9e;
+  --color-prio-normal: #4a86d6;
+  --color-prio-high: #e08a34;
+  --color-prio-urgent: #de5b55;
+}
+
+/* ------------------------------------------------------------------ */
+/* 全局：一个「有东西可折射」的背景，玻璃才有内容可弯                  */
+/* ------------------------------------------------------------------ */
+:root {
+  --app-bg-a: #eaf3ef;
+  --app-bg-b: #dfeaf6;
+  --app-bg-c: #f7efe6;
+  --app-ink: #14211d;
+  --app-ink-2: #4f625c;
+  --app-ink-3: #8b9c96;
+  --app-panel: rgba(255, 255, 255, 0.55);
+  --app-panel-border: rgba(255, 255, 255, 0.7);
+  color-scheme: light;
+}
+
+:root.dark,
+html.dark {
+  --app-bg-a: #0a1418;
+  --app-bg-b: #101c2c;
+  --app-bg-c: #1a1420;
+  --app-ink: #eaf3ef;
+  --app-ink-2: #a8bdb6;
+  --app-ink-3: #6e8480;
+  --app-panel: rgba(24, 34, 40, 0.5);
+  --app-panel-border: rgba(255, 255, 255, 0.1);
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family:
+    'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', system-ui, sans-serif;
+  color: var(--app-ink);
+  background: var(--app-bg-a);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  /* 桌面端默认不可选中，避免拖拽选择文字干扰 */
+  user-select: none;
+}
+
+input,
+textarea {
+  user-select: text;
+}
+
+/* 唯一可滚动的容器内保留细滚动条 */
+.app-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--app-ink-3) 45%, transparent) transparent;
+}
+.app-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.app-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--app-ink-3) 40%, transparent);
+  border-radius: 999px;
+}
+.app-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ------------------------------------------------------------------ */
+/* 背景舞台：液态金属 + 光斑 + 细网格。这是玻璃的「折射对象」          */
+/* ------------------------------------------------------------------ */
+.glass-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  background:
+    radial-gradient(120% 90% at 8% 0%, var(--app-bg-a) 0%, transparent 60%),
+    radial-gradient(100% 80% at 100% 10%, var(--app-bg-c) 0%, transparent 55%),
+    linear-gradient(160deg, var(--app-bg-a) 0%, var(--app-bg-b) 55%, var(--app-bg-c) 100%);
+}
+
+/* LiquidChrome（ReactBits）：液态金属动画背景。
+   容器铺满舞台，画布绝对定位填满容器。 */
+.liquid-chrome {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.liquid-chrome__canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* 作为背景层：半透明压在渐变之上，既是动画也是玻璃的折射对象 */
+.glass-chrome {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  opacity: 0.42;
+  mix-blend-mode: soft-light;
+}
+html.dark .glass-chrome {
+  opacity: 0.5;
+  mix-blend-mode: screen;
+}
+
+/* 三个浮动光斑：低饱和、大半径，给玻璃提供宏大的色块折射 */
+.glass-orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(0px);
+  opacity: 0.85;
+  will-change: transform;
+}
+.glass-orb--1 {
+  width: 46vmax;
+  height: 46vmax;
+  left: -12vmax;
+  top: -14vmax;
+  background: radial-gradient(circle at 35% 35%, rgba(52, 199, 168, 0.55), rgba(52, 199, 168, 0) 68%);
+  animation: orb-drift-a 26s ease-in-out infinite alternate;
+}
+.glass-orb--2 {
+  width: 40vmax;
+  height: 40vmax;
+  right: -10vmax;
+  top: 6vmax;
+  background: radial-gradient(circle at 60% 40%, rgba(90, 169, 230, 0.5), rgba(90, 169, 230, 0) 68%);
+  animation: orb-drift-b 32s ease-in-out infinite alternate;
+}
+.glass-orb--3 {
+  width: 52vmax;
+  height: 52vmax;
+  left: 18vmax;
+  bottom: -28vmax;
+  background: radial-gradient(circle at 50% 50%, rgba(167, 139, 250, 0.42), rgba(242, 166, 90, 0.2) 45%, transparent 70%);
+  animation: orb-drift-c 38s ease-in-out infinite alternate;
+}
+html.dark .glass-orb--1 {
+  background: radial-gradient(circle at 35% 35%, rgba(52, 199, 168, 0.35), transparent 68%);
+}
+html.dark .glass-orb--2 {
+  background: radial-gradient(circle at 60% 40%, rgba(90, 169, 230, 0.32), transparent 68%);
+}
+html.dark .glass-orb--3 {
+  background: radial-gradient(circle at 50% 50%, rgba(167, 139, 250, 0.26), rgba(242, 166, 90, 0.1) 45%, transparent 70%);
+}
+
+/* 细网格已移除：只保留液态金属 + 光斑作为动态背景。
+   （原 .glass-grid 会压过液态金属的流动感，也让界面像设计稿辅助线。） */
+
+@keyframes orb-drift-a {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(6vmax, 8vmax, 0) scale(1.12); }
+}
+@keyframes orb-drift-b {
+  from { transform: translate3d(0, 0, 0) scale(1.05); }
+  to { transform: translate3d(-8vmax, 10vmax, 0) scale(0.92); }
+}
+@keyframes orb-drift-c {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(-10vmax, -6vmax, 0) scale(1.15); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glass-orb { animation: none !important; }
+}
+
+/* ------------------------------------------------------------------ */
+/* 内容面板：玻璃控件之外的布局盒子（组件库规则：面板用纯元素）        */
+/* ------------------------------------------------------------------ */
+.app-panel {
+  border-radius: 24px;
+  background: var(--app-panel);
+  border: 1px solid var(--app-panel-border);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.5) inset,
+    0 18px 44px -22px rgba(18, 46, 38, 0.35);
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+}
+html.dark .app-panel {
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.06) inset,
+    0 20px 50px -24px rgba(0, 0, 0, 0.7);
+}
+
+/* 任务行：不是玻璃（组件库规则：玻璃给控件，列表用纯面板） */
+.task-row {
+  transition: background-color 160ms ease, transform 160ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+.task-row:hover {
+  background: color-mix(in srgb, var(--app-ink) 4%, transparent);
+}
+.task-row.is-done .task-title {
+  color: var(--app-ink-3);
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+  text-decoration-color: color-mix(in srgb, var(--app-ink-3) 70%, transparent);
+}
+
+/* 长按完成进度：从左向右填充 */
+.hold-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  transform-origin: left center;
+  opacity: 0.22;
+  transition: opacity 120ms linear;
+}
+
+/* 分类胶囊计数与优先级标签 */
+.chip-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+/* 图表容器避免 SVG 溢出 */
+.chart-svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+/* 让 Radix / UI SDK 的 portal 内容高于应用层 */
+[data-glass-portal] {
+  z-index: 60;
+}
+
+/* 右键菜单的玻璃锚点：指针处的一块小方块，玻璃从它长成菜单。
+   固定定位（面板的 backdrop-filter 会改变 fixed 的包含块，所以它挂在 body 上）。 */
+.ctx-anchor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 22px;
+  height: 22px;
+  pointer-events: none;
+  z-index: 59;
+}
+
+/* ------------------------------------------------------------------ */
+/* 对话框进出场兜底                                                    */
+/* ------------------------------------------------------------------ */
+/* 组件库的 pane 动画用 `transition: opacity, scale .6s linear(0,…)`，
+   而 `linear()` 缓动函数只有 Safari 17.2+ 认识。Tauri 在 macOS 上跑的是
+   WKWebView，系统版本略旧时整条 transition 声明会作废 → 弹框「啪」地出现，
+   完全没有过渡。这里用 cubic-bezier 把那条 transition 换掉即可：
+    scale 的起止值仍由组件库的 data-starting-style（0.92）→ 1 提供，
+    所以只覆盖缓动与时长，不加 animation（两者会抢同一属性，互相打断）。 */
+.doit-pane {
+  transition:
+    opacity 0.18s ease-out,
+    scale 0.34s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .doit-pane {
+    transition: none !important;
+  }
+}
+
+/* 顶部栏拖拽区域（Tauri 无边框时可拖动窗口，这里保留不启用无边框） */
+.titlebar-drag {
+  -webkit-app-region: drag;
+}
