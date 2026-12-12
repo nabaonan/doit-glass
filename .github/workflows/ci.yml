@@ -1,0 +1,56 @@
+name: CI
+
+# 普通提交（push main / PR）只做轻量校验：类型检查 + 前端构建。
+# 三平台出包需要昂贵的 Tauri / Rust 构建，不在每次 push 时跑（如后续加 release.yml，仅由 v* tag 触发）。
+#
+# 与 doit-desktop 的 ci.yml 结构一致，只有一处差异：
+# doit-glass 目前没有单元测试（无 *.test.ts / *.spec.ts，package.json 也无 test script），
+# 因此去掉了 `npm test -- --run`，改为单独一步 tsc 类型检查 + 最终产物构建。
+on:
+  push:
+    branches: [ 'main' ]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 类型检查与前端构建
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # package-lock.json 里的 resolved 指向 registry.npmmirror.com（本地开发走国内镜像更快），
+      # 而 GitHub runner 在境外，直连该镜像容易超时。install 时改回官方源下载：
+      #   --registry                     指定下载源
+      #   --replace-registry-host=always  npm 该配置默认值是 "npmjs"，只改写 host 恰为
+      #                                   registry.npmjs.org 的条目，对 npmmirror 的条目无效，
+      #                                   必须设成 always 才会把 lock 里的 host 统一替换。
+      # 该替换只发生在下载阶段，不改 lock 文件，也不影响 integrity 校验。
+      - name: 安装前端依赖
+        run: npm ci --registry=https://registry.npmjs.org --replace-registry-host=always
+
+      # tsconfig.json 是 project references（app / node 两套），tsc -b 会分别检查
+      # src（含 liquid-glass 组件库）与 vite.config.ts。这一步单独拆出来，
+      # 类型错误能直接在 Actions 里定位到哪一套 tsconfig 失败。
+      - name: 类型检查
+        run: npx tsc -b
+
+      - name: 前端构建
+        run: npm run build:web
+
+      - name: 校验构建产物
+        run: |
+          test -f dist/index.html || { echo "dist/index.html 缺失，构建异常"; exit 1; }
+          echo "构建产物大小："
+          du -sh dist
