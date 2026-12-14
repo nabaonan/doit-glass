@@ -237,6 +237,81 @@ const segs = useMemo(() => { ... }, [data])
 - 文档与代码不一致时，**先改文档再改代码**（文档是契约）
 - 不确定某个组件的 API 时，**去读组件库源码**，不要猜
 - 交付时给出具体数值（尺寸、间距、异常数），不要说「已优化」
+- **改 CI 前先在干净目录跑一次 `npm ci`**：本地 `node_modules` 能用 ≠ lock 文件完整
+
+---
+
+## 6.5 CI / CD
+
+### 两个 workflow
+
+| 文件 | 触发 | 干什么 |
+|---|---|---|
+| `.github/workflows/ci.yml` | push `main` / PR | `npm ci` → `tsc -b` → `build:web` → 校验 `dist/` |
+| `.github/workflows/release.yml` | push `v*` tag / 手动 | 版本一致性校验 → 三平台构建 → 生成 `latest.json` → 发 Release |
+
+**不要**在 `ci.yml` 里加 Tauri 构建：三平台 Rust 构建很贵，只在打 tag 时跑。
+
+### registry 改写（否则 CI 装不上依赖）
+
+`package-lock.json` 里 99 处 `resolved` 全指向 `registry.npmmirror.com`（本地开发走镜像更快），
+而 GitHub runner 在境外。必须：
+
+```bash
+npm ci --registry=https://registry.npmjs.org --replace-registry-host=always
+```
+
+**为什么必须加 `=always`**：该配置**默认值是 `"npmjs"`**，语义是「只把 host 恰为
+`registry.npmjs.org` 的条目改写成本地配置的 registry」。我们 lock 里全是 npmmirror，
+默认值**完全不生效**。也不能用 `env:` 传这个带连字符的键，只能用 CLI 参数。
+
+### bash 变量紧邻中文 → `unbound variable`
+
+```bash
+# ❌ UTF-8 locale 下 bash 把全角字符首字节吞进变量名
+echo "非 tag 触发（$REF_NAME），跳过"
+
+# ✅ 中文/全角标点紧邻变量时一律用花括号
+echo "非 tag 触发（${REF_NAME}），跳过"
+```
+
+症状：`REF_NAME\xef\xbc: unbound variable`，且在 `LC_ALL=C` 下反而正常。
+改完用脚本扫一遍：`$VAR` 后紧跟非 ASCII 字节的都算可疑。
+
+### updater 相关的四个硬事实
+
+1. **Tauri bundler 不生成 `latest.json`**。它只产出 `.app.tar.gz` / `.sig` / `.exe` / `.deb`。
+   updater 的 `endpoint` 指向 `releases/latest/download/latest.json`，这个文件必须自己生成，
+   否则自动更新**永远 404**（doit-desktop 就踩了这个，还因为 `if-no-files-found: warn` 静默通过）。
+2. **环境变量名是 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`**。
+   `TAURI_PRIVATE_KEY*` 是兼容别名，但 **`TAURI_KEY_PASSWORD` 不存在**
+   （`strings` 查 CLI 二进制出现 0 次）。写错就只在「私钥有密码」时才炸。
+3. **两个 macOS 架构的 updater 产物同名**（都叫 `doit-glass.app.tar.gz`），
+   发到同一个 Release 会互相覆盖 → 其中一端必然下载到错误文件。
+   发布前必须按架构重命名（`doit-glass_aarch64.app.tar.gz` / `_x64`），并在生成清单时校验唯一。
+4. **`latest.json` 里每个平台的 `url` 必须真的能下载**。macOS 要传 `.app.tar.gz`，
+   Linux 要传 `.AppImage`（不是 `.deb`），Windows 传 NSIS 的 `.exe`。
+   `action-gh-release` 的 `files:` 里漏掉某个后缀 → 清单里 URL 指向 404。
+
+### 发版流程
+
+```bash
+./release.sh          # 0.1.0 → 0.1.1（自动同步四处版本号 + 提交 + 打 tag + 推送）
+./release.sh --dry-run
+```
+
+脚本的两个关键点：
+- **没有 tag 时从 `package.json` 取基线**，否则会从 `v0.0.0` 起算把版本「退」成 0.0.1
+- **同时推 main 和 tag**，只推 tag 会让远端 main 落后一个版本提交
+
+### 需要人工配置的 Secrets
+
+仓库 Settings → Secrets and variables → Actions：
+
+| 名称 | 值 |
+|---|---|
+| `TAURI_SIGNING_PRIVATE_KEY` | 私钥内容（`~/.tauri/doit-desktop.key`，与内嵌 pubkey 配对） |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 私钥密码，无密码留空 |
 
 ---
 
@@ -264,3 +339,5 @@ const segs = useMemo(() => { ... }, [data])
 - 功能完整度：今日 / 统计 / 月历 / 设置 四页齐全，WebDAV 同步可用，自动更新已接
 - 无自动化测试（验证靠 CDP 断言 + 像素统计）
 - 玻璃组件库未做任何修改，可随时跟进上游
+- CI 已接入并实跑通过；release.yml 已就绪，但**尚未发过版**（无 tag），
+  首次 `./release.sh` 需先配好签名 Secrets

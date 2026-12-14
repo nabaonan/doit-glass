@@ -98,9 +98,29 @@ npm run tauri build -- --debug --no-bundle
 
 | 平台 | 路径 |
 |---|---|
-| macOS | `src-tauri/target/release/bundle/dmg/*.dmg` |
-| Windows | `src-tauri/target/release/bundle/msi/*.msi` |
-| Linux | `src-tauri/target/release/bundle/deb/*.deb` |
+| macOS | `src-tauri/target/release/bundle/dmg/*.dmg`（安装包）+ `bundle/macos/*.app.tar.gz`（自动更新用） |
+| Windows | `src-tauri/target/release/bundle/nsis/*-setup.exe` |
+| Linux | `src-tauri/target/release/bundle/deb/*.deb`（安装包）+ `bundle/appimage/*.AppImage`（自动更新用） |
+
+### 发版
+
+```bash
+./release.sh              # 补丁版 +0.0.1：0.1.0 → 0.1.1
+./release.sh minor        # 次版本：0.1.1 → 0.2.0
+./release.sh 1.0.0        # 指定版本号
+./release.sh patch --dry-run   # 只打印会打的版本
+```
+
+脚本会同步 `package.json` / `package-lock.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock`
+四处版本号 → 提交 → 打 `vX.Y.Z` tag → 推送，随后 GitHub Actions 三平台构建并发布 Release。
+
+> 首次发版前需要在仓库 **Settings → Secrets and variables → Actions** 配置
+> `TAURI_SIGNING_PRIVATE_KEY` 与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，
+> 否则 `createUpdaterArtifacts` 会因缺少私钥而构建失败。
+> 私钥需与 `src-tauri/tauri.conf.json` 里内嵌的 `pubkey` 配对。
+
+Release 里除了各平台安装包，还会附带一个 **`latest.json`** —— 这是应用内自动更新的清单，
+勿删除、勿把 Release 标为 Pre-release（endpoint 指向 `releases/latest`）。
 
 ---
 

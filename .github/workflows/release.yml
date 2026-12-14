@@ -1,0 +1,412 @@
+# 打 v* tag 时：各平台独立 job 构建 → 上传产物 → 汇总 job 生成 updater 清单 latest.json → 发布 Release。
+#
+# 与 doit-desktop 的 release.yml 相比，这里修了四处会导致「静默失效」的问题：
+#
+# 1) **签名密码的变量名写错了**。Tauri CLI 只认 TAURI_SIGNING_PRIVATE_KEY /
+#    TAURI_SIGNING_PRIVATE_KEY_PASSWORD（TAURI_PRIVATE_KEY* 是兼容别名，仍然可用）。
+#    doit-desktop 用的 TAURI_KEY_PASSWORD 在 CLI 二进制里根本不存在（strings 验证为 0 次），
+#    私钥设了密码时会直接失败。
+# 2) **从来没人生成 latest.json**。Tauri 的 bundler 只产出 .app.tar.gz / .sig / .exe / .deb，
+#    不产出 updater 清单；doit-desktop 的 upload-artifact 里写了 bundle/**/latest.json
+#    但那个文件永远不存在，被 if-no-files-found: warn 静默吞掉。
+#    结果：updater 的 endpoint 指向 latest.json，实际 404，自动更新从来没生效过。
+#    这里改成构建完统一汇总各平台 .sig，自己生成 latest.json 并一起发布。
+# 3) **两个 macOS 架构的 updater 产物同名**（都叫 doit-glass.app.tar.gz），
+#    发到同一个 Release 会互相覆盖，导致其中一端的 url 指向错误文件、更新必然失败。
+#    这里发布前按架构重命名，并在生成清单时校验文件名唯一。
+# 4) 产物缺失用 `if-no-files-found: error`，避免「发出去但缺平台」还能绿灯。
+
+name: Release
+
+on:
+  push:
+    tags: [ 'v*' ]
+  # 手动触发：只构建并校验，不发布 Release（避免误发）。
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  # ---------------------------------------------------------------- 前置校验
+  # tag 与三处版本号必须一致。否则打出来的包内部版本号与 tag 不同，
+  # updater 会认为「当前版本 = 包里写的版本」，出现「更新完还提示有更新」的死循环。
+  guard:
+    name: 校验版本号一致性
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 安装 Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 校验 tag / package.json / tauri.conf.json / Cargo.toml 版本一致
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # 注意：变量后紧邻中文/全角标点时一律写 ${VAR}。
+          # bash 在 UTF-8 locale 下会把全角字符的首字节吞进变量名，
+          # 导致 unbound variable 这种诡异报错。
+          if [[ "${REF_NAME}" != v* ]]; then
+            echo "非 tag 触发（${REF_NAME}），跳过版本校验。"
+            exit 0
+          fi
+          TAG_VER="${REF_NAME#v}"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          TAURI_VER="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          CARGO_VER="$(sed -n 's/^version = "\(.*\)"$/\1/p' src-tauri/Cargo.toml | head -1)"
+
+          echo "tag          : ${TAG_VER}"
+          echo "package.json : ${PKG_VER}"
+          echo "tauri.conf   : ${TAURI_VER}"
+          echo "Cargo.toml   : ${CARGO_VER}"
+
+          fail=0
+          for pair in "package.json:${PKG_VER}" "tauri.conf.json:${TAURI_VER}" "Cargo.toml:${CARGO_VER}"; do
+            name="${pair%%:*}"
+            val="${pair#*:}"
+            if [[ "${val}" != "${TAG_VER}" ]]; then
+              echo "::error::${name} 的版本是 ${val}，与 tag ${REF_NAME} 不一致"
+              fail=1
+            fi
+          done
+          if [[ ${fail} -ne 0 ]]; then
+            echo "用 ./release.sh 发版可自动同步四处版本号。"
+            exit 1
+          fi
+          echo "版本一致 ✅"
+
+      - name: 校验 updater 签名密钥已配置
+        env:
+          SIGN_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${SIGN_KEY:-}" ]]; then
+            echo "::error::缺少 secrets.TAURI_SIGNING_PRIVATE_KEY，无法生成签名更新包"
+            echo "src-tauri/tauri.conf.json 里 createUpdaterArtifacts 为 true，"
+            echo "没有签名私钥时 tauri build 会直接失败。"
+            echo "请到仓库 Settings → Secrets and variables → Actions 添加："
+            echo "  TAURI_SIGNING_PRIVATE_KEY          私钥文件内容（或文件路径）"
+            echo "  TAURI_SIGNING_PRIVATE_KEY_PASSWORD 私钥密码（无密码则留空）"
+            echo "doit-glass 的 tauri.conf.json 内嵌 pubkey 与 ~/.tauri/doit-desktop.key 配对，可直接复用。"
+            exit 1
+          fi
+          echo "✅ 已配置签名私钥"
+
+  # ------------------------------------------------------------------ macOS
+  # 单 job 顺序构建 arm64 + x64：免费账号 macOS runner 队列紧张时，
+  # 并行两个 job 容易有一个排队超时被取消，进而拖垮整个 release。
+  macos:
+    name: macOS（arm64 + x64）
+    needs: guard
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 安装前端依赖
+        run: npm ci --registry=https://registry.npmjs.org --replace-registry-host=always
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: macos
+
+      - name: 构建 Tauri（arm64）
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri build -- --target aarch64-apple-darwin --bundles app,dmg
+
+      - name: 构建 Tauri（x64 交叉编译）
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri build -- --target x86_64-apple-darwin --bundles app,dmg
+
+      # updater 用的是 .app.tar.gz + .sig；dmg 只给用户手动下载安装。
+      - name: 收集 arm64 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: |
+            src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz
+            src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
+          if-no-files-found: error
+
+      - name: 收集 x64 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-x64
+          path: |
+            src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+            src-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.app.tar.gz
+            src-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------- Windows
+  windows:
+    name: Windows x64（NSIS）
+    needs: guard
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 安装前端依赖
+        run: npm ci --registry=https://registry.npmjs.org --replace-registry-host=always
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: windows
+
+      - name: 构建 Tauri
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri build -- --target x86_64-pc-windows-msvc --bundles nsis
+
+      - name: 收集产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe.sig
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------ Linux
+  # 同时出 .deb（手动安装）与 .AppImage（updater 用，Tauri 只对 AppImage 签名）。
+  linux:
+    name: Linux x64（deb + AppImage）
+    needs: guard
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 安装前端依赖
+        run: npm ci --registry=https://registry.npmjs.org --replace-registry-host=always
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: linux
+
+      # libfuse2：linuxdeploy 打 AppImage 时要用；
+      # libwebkit2gtk / appindicator / librsvg / patchelf 是 Tauri 自身的依赖。
+      - name: 安装 Linux 系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libfuse2 \
+            file
+
+      - name: 构建 Tauri
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri build -- --bundles deb,appimage
+
+      - name: 收集产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64
+          path: |
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/appimage/*.AppImage.sig
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------- 发布
+  release:
+    name: 生成 latest.json 并发布 Release
+    needs: [ macos, windows, linux ]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: 检出（取 tag 与提交历史用于生成说明）
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 下载各平台产物
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      # 关键：两个 macOS 架构的 updater 产物同名（都是 doit-glass.app.tar.gz），
+      # 直接发布到同一个 Release 会互相覆盖，导致其中一端的 url 指向错误文件。
+      # 这里按架构重命名，latest.json 里记录的也是重命名后的名字。
+      - name: 归一化产物文件名（避免两架构互相覆盖）
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 注意：下载后的目录名来自 artifact 名（macos-arm64 / macos-x64），
+          # 与要写进文件名的架构标记（aarch64 / x64）不是同一个词，别混用。
+          for pair in "arm64:aarch64" "x64:x64"; do
+            dir="${pair%%:*}"
+            arch="${pair#*:}"
+            for f in artifacts/macos-$dir/*.app.tar.gz artifacts/macos-$dir/*.app.tar.gz.sig; do
+              [[ -e "$f" ]] || continue
+              base="$(basename "$f")"
+              # doit-glass.app.tar.gz → doit-glass_aarch64.app.tar.gz
+              new="${base/.app.tar.gz/_${arch}.app.tar.gz}"
+              mv "$f" "$(dirname "$f")/$new"
+              echo "  $dir: $base → $new"
+            done
+          done
+          echo "--- 归一化后 ---"
+          find artifacts -name '*app.tar.gz*' | sort
+
+      - name: 生成 updater 清单 latest.json
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, json, os, sys
+          from datetime import datetime, timezone
+
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+          ver = tag.lstrip("v")
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+
+          # 平台键用 Tauri 的 OS-ARCH 约定；值 = (产物目录, 匹配模式)
+          plan = {
+              "darwin-aarch64": ("artifacts/macos-arm64", "*_aarch64.app.tar.gz"),
+              "darwin-x86_64":  ("artifacts/macos-x64",   "*_x64.app.tar.gz"),
+              "windows-x86_64": ("artifacts/windows-x64", "*.exe"),
+              "linux-x86_64":   ("artifacts/linux-x64",   "*.AppImage"),
+          }
+
+          platforms, missing = {}, []
+          for key, (d, pat) in plan.items():
+              found = [f for f in glob.glob(os.path.join(d, "**", pat), recursive=True)
+                       if not f.endswith(".sig")]
+              if not found:
+                  missing.append(f"{key}: 找不到 {pat}")
+                  continue
+              art = found[0]
+              sig = art + ".sig"
+              if not os.path.exists(sig):
+                  missing.append(f"{key}: 找不到 {os.path.basename(sig)}")
+                  continue
+              platforms[key] = {
+                  "signature": open(sig, encoding="utf-8").read().strip(),
+                  "url": f"{base}/{os.path.basename(art)}",
+              }
+
+          if missing:
+              print("::error::缺少 updater 产物，latest.json 不完整：")
+              for m in missing:
+                  print("::error::  " + m)
+              sys.exit(1)
+
+          # 兜底：所有 url 的文件名必须互不相同，否则说明归一化没生效
+          names = [os.path.basename(v["url"]) for v in platforms.values()]
+          if len(names) != len(set(names)):
+              print("::error::产物文件名冲突，会导致更新下载错包：", names)
+              sys.exit(1)
+
+          manifest = {
+              "version": ver,
+              "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": platforms,
+          }
+          with open("latest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
+          PY
+
+      - name: 生成发布说明
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          PREV="$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)"
+          {
+            echo "## doit-glass ${VERSION}"
+            echo
+            if [[ -n "$PREV" ]]; then
+              echo "自 ${PREV} 以来的改动："
+              echo
+              git log --no-merges --pretty=format:'- %s' "${PREV}..${TAG}"
+              echo
+            fi
+            echo
+            echo "**下载**"
+            echo
+            echo "| 平台 | 文件 |"
+            echo "| --- | --- |"
+            echo "| macOS · Apple Silicon | \`*_aarch64.dmg\` |"
+            echo "| macOS · Intel | \`*_x64.dmg\` |"
+            echo "| Windows · x64 | \`*-setup.exe\` |"
+            echo "| Linux · x64 | \`.deb\` / \`.AppImage\` |"
+            echo
+            echo "<sub>应用内自动更新读取本 Release 的 \`latest.json\`，请勿删除该文件或改为 Pre-release。</sub>"
+          } > release-body.md
+          cat release-body.md
+
+      - name: 发布到 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          body_path: release-body.md
+          # 不要设 prerelease：updater 的 endpoint 用的是 releases/latest，
+          # 一旦标记为预发布，latest 就不再指向它，自动更新会失效。
+          draft: false
+          prerelease: false
+          files: |
+            latest.json
+            artifacts/**/*.dmg
+            artifacts/**/*.app.tar.gz
+            artifacts/**/*.exe
+            artifacts/**/*.deb
+            artifacts/**/*.AppImage
